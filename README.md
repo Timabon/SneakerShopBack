@@ -6,6 +6,8 @@ Local PostgreSQL can use `DATABASE_URL_LOCAL` with Spring's datasource username 
 
 Set `STRIPE_SECRET_KEY` to the sandbox API key and `STRIPE_WEBHOOK_SECRET` to the signing secret for the webhook destination. Set `STRIPE_CHECKOUT_FRONTEND_URL` to the storefront origin when it differs from `http://localhost:3000`. Spring applies the checkout migration when it starts against the existing PostgreSQL schema.
 
+For checkout on the storefront, also set `STRIPE_PUBLISHABLE_KEY` to the `pk_test_` key from the same Stripe sandbox. The storefront requests `uiMode: "elements"` and uses the returned client secret to load Stripe Elements.
+
 For local testing, use the Stripe CLI and set `STRIPE_WEBHOOK_SECRET` to the signing secret it prints before starting Spring.
 
 ```sh

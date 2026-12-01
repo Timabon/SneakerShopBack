@@ -43,12 +43,12 @@ class CheckoutOrderStore {
     }
 
     void insert(Long userId, String scope, String requestHash, UUID salt, String tokenHash,
-                String frontendUrl, List<LineItem> items, long totalCents) {
+                String frontendUrl, String uiMode, List<LineItem> items, long totalCents) {
         jdbc.sql("""
                 INSERT INTO checkout_orders
                     (user_id, request_scope, request_hash, guest_token_salt, guest_token_hash,
-                     stripe_request_key, frontend_url, line_items, total_cents)
-                VALUES (:userId, :scope, :hash, :salt, :tokenHash, :key, :frontendUrl,
+                     stripe_request_key, frontend_url, checkout_ui, line_items, total_cents)
+                VALUES (:userId, :scope, :hash, :salt, :tokenHash, :key, :frontendUrl, :uiMode,
                         CAST(:items AS jsonb), :totalCents)
                 ON CONFLICT (request_scope, request_hash) DO NOTHING
                 """)
@@ -59,6 +59,7 @@ class CheckoutOrderStore {
                 .param("tokenHash", tokenHash, Types.CHAR)
                 .param("key", UUID.randomUUID())
                 .param("frontendUrl", frontendUrl)
+                .param("uiMode", uiMode)
                 .param("items", serialize(items))
                 .param("totalCents", totalCents)
                 .update();
@@ -69,7 +70,7 @@ class CheckoutOrderStore {
                 UPDATE checkout_orders SET stripe_session_id = :sessionId, stripe_checkout_url = :url
                 WHERE order_id = :orderId AND stripe_session_id IS NULL
                 """)
-                .param("sessionId", sessionId).param("url", url).param("orderId", orderId).update();
+                .param("sessionId", sessionId).param("url", url, Types.VARCHAR).param("orderId", orderId).update();
     }
 
     void updatePaymentStatus(long orderId, String status) {
@@ -134,6 +135,7 @@ class CheckoutOrderStore {
                     row.getString("stripe_session_id"),
                     row.getString("stripe_checkout_url"),
                     row.getString("frontend_url"),
+                    row.getString("checkout_ui"),
                     json.readValue(row.getString("line_items"), new TypeReference<List<LineItem>>() {}),
                     row.getLong("total_cents"),
                     row.getString("status"),
@@ -157,6 +159,6 @@ class CheckoutOrderStore {
 
     record CheckoutOrder(
             long id, Long userId, UUID guestSalt, String guestTokenHash, UUID stripeRequestKey,
-            String sessionId, String url, String frontendUrl, List<LineItem> items, long totalCents,
+            String sessionId, String url, String frontendUrl, String uiMode, List<LineItem> items, long totalCents,
             String status, Instant createdAt) {}
 }

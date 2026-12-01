@@ -8,6 +8,7 @@ import static org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE;
 import static org.springframework.http.HttpStatus.UNAUTHORIZED;
 
 import com.example.sneakershop.checkout.CheckoutController.Item;
+import com.example.sneakershop.checkout.CheckoutController.LinePrice;
 import com.example.sneakershop.checkout.CheckoutController.SessionRequest;
 import com.example.sneakershop.checkout.CheckoutController.SessionResponse;
 import com.example.sneakershop.checkout.CheckoutController.StatusResponse;
@@ -55,12 +56,15 @@ class CheckoutService {
     private static final long MAX_TOTAL_CENTS = 99_999_999;
     private static final Pattern SESSION_ID = Pattern.compile("cs_test_[A-Za-z0-9]+");
     private static final Pattern GUEST_TOKEN = Pattern.compile("[a-f0-9]{64}");
+    private static final Pattern PUBLISHABLE_KEY = Pattern.compile("pk_test_[A-Za-z0-9]+");
+    private static final String ELEMENTS_UI = "elements";
 
     private final CheckoutOrderStore orders;
     private final ProductRepository products;
     private final ObjectMapper json;
     private final CheckoutConfirmationMailer confirmationMailer;
     private final StripeClient stripe;
+    private final String publishableKey;
     private final String webhookSecret;
     private final String frontendUrl;
 
@@ -68,6 +72,7 @@ class CheckoutService {
             CheckoutOrderStore orders, ProductRepository products, ObjectMapper json,
             CheckoutConfirmationMailer confirmationMailer,
             @Value("${checkout.stripe.secret-key}") String stripeKey,
+            @Value("${checkout.stripe.publishable-key}") String publishableKey,
             @Value("${checkout.stripe.webhook-secret}") String webhookSecret,
             @Value("${checkout.frontend-url}") String frontendUrl) {
         this.orders = orders;
@@ -79,13 +84,18 @@ class CheckoutService {
                         .setReadTimeout(10_000).setMaxNetworkRetries(1).build()
                 : null;
         this.webhookSecret = webhookSecret;
+        this.publishableKey = publishableKey.trim();
         this.frontendUrl = frontendUrl.replaceFirst("/+$", "");
     }
 
     SessionResponse create(SessionRequest request, User user, boolean hasAuthorization) {
         requireValidAuthorization(user, hasAuthorization);
+        boolean usesElements = ELEMENTS_UI.equals(request.uiMode());
         if (stripe == null || !webhookSecret.startsWith("whsec_")) {
             throw new ResponseStatusException(SERVICE_UNAVAILABLE, "Stripe sandbox is not configured");
+        }
+        if (usesElements && !PUBLISHABLE_KEY.matcher(publishableKey).matches()) {
+            throw new ResponseStatusException(SERVICE_UNAVAILABLE, "Stripe Elements is not configured");
         }
         if (request.requestId().version() != 4 || request.requestId().variant() != 2) {
             throw new ResponseStatusException(BAD_REQUEST, "A random request ID is required");
@@ -96,11 +106,12 @@ class CheckoutService {
                 .toList();
         String scope = user == null ? "guest" : "user:" + user.getId();
         String requestHash = digest("checkout-request:" + request.requestId());
+        String uiMode = usesElements ? ELEMENTS_UI : "hosted";
         CheckoutOrder order = orders.findByRequest(scope, requestHash)
-                .orElseGet(() -> saveOrder(user, scope, requestHash, request.requestId(), items));
+                .orElseGet(() -> saveOrder(user, scope, requestHash, request.requestId(), uiMode, items));
 
-        if (!items.equals(order.items().stream().map(LineItem::item).toList())) {
-            throw new ResponseStatusException(CONFLICT, "Checkout request ID already used for a different cart");
+        if (!uiMode.equals(order.uiMode()) || !items.equals(order.items().stream().map(LineItem::item).toList())) {
+            throw new ResponseStatusException(CONFLICT, "Checkout request ID already used for a different checkout");
         }
         // Stripe may prune idempotency keys after 24 hours. Never recreate an old attempt.
         if (!"pending".equals(order.status())
@@ -108,13 +119,24 @@ class CheckoutService {
             throw new ResponseStatusException(CONFLICT, "Start a new checkout for this cart");
         }
 
+        Session session = null;
         if (order.sessionId() == null) {
-            Session session = openStripeSession(order);
+            session = openStripeSession(order);
             orders.attachSession(order.id(), session.getId(), session.getUrl());
             order = orders.findByRequest(scope, requestHash).orElseThrow();
         }
+        String clientSecret = null;
+        if (usesElements) {
+            if (session == null || !session.getId().equals(order.sessionId())) {
+                session = retrieveElementsSession(order);
+            }
+            clientSecret = session.getClientSecret();
+        }
         String token = order.guestSalt() == null ? null : guestToken(request.requestId(), order.guestSalt());
-        return new SessionResponse(order.sessionId(), order.url(), token);
+        return new SessionResponse(order.sessionId(), order.url(), token, clientSecret,
+                usesElements ? publishableKey : null, order.totalCents(),
+                order.items().stream().map(line -> new LinePrice(
+                        line.item().productId(), line.item().size(), line.unitCents())).toList());
     }
 
     StatusResponse status(String sessionId, User user, boolean hasAuthorization, String guestToken) {
@@ -180,7 +202,8 @@ class CheckoutService {
         });
     }
 
-    private CheckoutOrder saveOrder(User user, String scope, String requestHash, UUID requestId, List<Item> items) {
+    private CheckoutOrder saveOrder(User user, String scope, String requestHash, UUID requestId,
+                                    String uiMode, List<Item> items) {
         if (new HashSet<>(items.stream().map(item -> item.productId() + ":" + item.size()).toList())
                 .size() != items.size()) {
             throw new ResponseStatusException(BAD_REQUEST, "Combine quantities for the same product and size");
@@ -197,7 +220,7 @@ class CheckoutService {
         UUID salt = user == null ? UUID.randomUUID() : null;
         String tokenHash = salt == null ? null : digest(guestToken(requestId, salt));
         orders.insert(user == null ? null : user.getId(), scope, requestHash, salt, tokenHash,
-                frontendUrl, snapshot, total);
+                frontendUrl, uiMode, snapshot, total);
         return orders.findByRequest(scope, requestHash).orElseThrow();
     }
 
@@ -219,16 +242,21 @@ class CheckoutService {
 
     private Session openStripeSession(CheckoutOrder order) {
         String requestKey = order.stripeRequestKey().toString();
+        String successUrl = order.frontendUrl() + "/checkout/success?session_id={CHECKOUT_SESSION_ID}";
+        boolean usesElements = ELEMENTS_UI.equals(order.uiMode());
         var params = SessionCreateParams.builder()
                 .setMode(SessionCreateParams.Mode.PAYMENT)
                 .setIntegrationIdentifier("sneakershop-hosted-vnjfkhqg")
                 .setClientReferenceId(requestKey)
-                .setSuccessUrl(order.frontendUrl() + "/checkout/success?session_id={CHECKOUT_SESSION_ID}")
-                .setCancelUrl(order.frontendUrl() + "/checkout?canceled=1")
                 .setAdaptivePricing(SessionCreateParams.AdaptivePricing.builder().setEnabled(false).build())
                 .setShippingAddressCollection(SessionCreateParams.ShippingAddressCollection.builder()
                         .addAllowedCountry(SessionCreateParams.ShippingAddressCollection.AllowedCountry.AT)
                         .build());
+        if (usesElements) {
+            params.setUiMode(SessionCreateParams.UiMode.ELEMENTS).setReturnUrl(successUrl);
+        } else {
+            params.setSuccessUrl(successUrl).setCancelUrl(order.frontendUrl() + "/checkout?canceled=1");
+        }
         for (LineItem line : order.items()) {
             params.addLineItem(SessionCreateParams.LineItem.builder()
                     .setQuantity(line.item().quantity().longValue())
@@ -245,8 +273,8 @@ class CheckoutService {
         try {
             Session session = stripe.v1().checkout().sessions().create(
                     params.build(), RequestOptions.builder().setIdempotencyKey(requestKey).build());
-            if (!isHostedSession(session)) {
-                throw new ResponseStatusException(BAD_GATEWAY, "Stripe did not return a hosted test Checkout Session");
+            if (usesElements ? !isElementsSession(session) : !isHostedSession(session)) {
+                throw new ResponseStatusException(BAD_GATEWAY, "Stripe did not return the expected test Checkout Session");
             }
             return session;
         } catch (StripeException ex) {
@@ -254,6 +282,27 @@ class CheckoutService {
                     order.id(), ex.getRequestId(), ex.getCode());
             throw new ResponseStatusException(BAD_GATEWAY, "Stripe Checkout is temporarily unavailable");
         }
+    }
+
+    private Session retrieveElementsSession(CheckoutOrder order) {
+        try {
+            Session session = stripe.v1().checkout().sessions().retrieve(order.sessionId());
+            if (!isElementsSession(session) || !order.sessionId().equals(session.getId())) {
+                throw new ResponseStatusException(BAD_GATEWAY, "Stripe did not return the expected test Checkout Session");
+            }
+            return session;
+        } catch (StripeException ex) {
+            log.warn("Stripe Checkout retrieval failed for order {} (Stripe request {}, code {})",
+                    order.id(), ex.getRequestId(), ex.getCode());
+            throw new ResponseStatusException(BAD_GATEWAY, "Stripe Checkout is temporarily unavailable");
+        }
+    }
+
+    private static boolean isElementsSession(Session session) {
+        return session.getId() != null && SESSION_ID.matcher(session.getId()).matches()
+                && ELEMENTS_UI.equals(session.getUiMode()) && session.getUrl() == null
+                && session.getClientSecret() != null
+                && session.getClientSecret().startsWith(session.getId() + "_secret_");
     }
 
     private static boolean isHostedSession(Session session) {

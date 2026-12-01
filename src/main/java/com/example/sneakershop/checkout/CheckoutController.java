@@ -5,6 +5,7 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
 import java.nio.charset.StandardCharsets;
@@ -59,14 +60,19 @@ public class CheckoutController {
 
     public record SessionRequest(
             @NotNull UUID requestId,
-            @NotNull @Size(min = 1, max = 100) List<@NotNull @Valid Item> items) {}
+            @NotNull @Size(min = 1, max = 100) List<@NotNull @Valid Item> items,
+            @Pattern(regexp = "hosted|elements") String uiMode) {}
 
     public record Item(
             @NotNull @Positive Long productId,
             @NotNull @Min(36) @Max(41) Integer size,
             @NotNull @Min(1) @Max(99) Integer quantity) {}
 
-    public record SessionResponse(String sessionId, String url, String guestAccessToken) {}
+    public record SessionResponse(String sessionId, String url, String guestAccessToken,
+                                  String clientSecret, String publishableKey, long totalCents,
+                                  List<LinePrice> linePrices) {}
+
+    public record LinePrice(long productId, int size, long unitCents) {}
 
     public record StatusResponse(long orderId, String status) {}
 }
