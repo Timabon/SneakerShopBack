@@ -7,6 +7,7 @@ import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.DeleteObjectRequest;
 import software.amazon.awssdk.services.s3.model.GetObjectRequest;
 import software.amazon.awssdk.services.s3.model.ObjectCannedACL;
 import software.amazon.awssdk.services.s3.model.PutObjectRequest;
@@ -39,11 +40,11 @@ public class S3Service {
 
 
     public String uploadFile(String fileName, byte[] fileData) {
+        return uploadFile(fileName, fileData, detectContentType(fileName));
+    }
+
+    public String uploadFile(String fileName, byte[] fileData, String contentType) {
         String fileKey = "products/" + fileName;
-
-        // Detect Content-Type (or set it manually if known)
-        String contentType = detectContentType(fileName);
-
         PutObjectRequest putObjectRequest = PutObjectRequest.builder()
                 .bucket(bucketName)
                 .key(fileKey)
@@ -53,6 +54,10 @@ public class S3Service {
         s3Client.putObject(putObjectRequest, RequestBody.fromBytes(fileData));
 
         return "https://" + bucketName + ".s3.amazonaws.com/" + fileKey.replace("+", "%2B");
+    }
+
+    public void deleteProductImage(String fileName) {
+        s3Client.deleteObject(DeleteObjectRequest.builder().bucket(bucketName).key("products/" + fileName).build());
     }
 
     // Utility method to detect content type

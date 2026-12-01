@@ -31,4 +31,6 @@ The first verified Google sign-in creates a SneakerShop account. If the email is
 
 ## Order fulfillment
 
-Set `ORDER_ADMIN_GOOGLE_EMAIL` on the backend to the Google account authorized to open `/admin/orders` on the storefront. An empty value denies access. The panel loads a paid order’s delivery address from its Stripe Checkout Session on demand and records test shipments in PostgreSQL.
+Set `ORDER_ADMIN_GOOGLE_EMAIL` on the backend to the Google account authorized to manage the storefront. An empty value denies access. The Orders panel loads a paid order’s delivery address from its Stripe Checkout Session on demand and records test shipments in PostgreSQL.
+
+The **Create product** page at `/admin/products/new` publishes a product with its photos and selected catalogs. It accepts one to five JPEG or PNG photos up to 5 MB and 16 megapixels each. S3 credentials need permission to upload photos under `products/` and delete unused uploads if a publication fails.

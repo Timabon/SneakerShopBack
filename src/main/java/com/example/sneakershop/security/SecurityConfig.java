@@ -39,7 +39,7 @@ import java.util.List;
 @Configuration
 public class SecurityConfig {
 
-    static final String ORDER_ADMIN_PATH = "/api/v1/admin/orders/**";
+    static final String STORE_ADMIN_PATH = "/api/v1/admin/**";
 
     private final JwtAuthFilter jwtAuthFilter;
     @Value("${checkout.frontend-url}")
@@ -47,7 +47,7 @@ public class SecurityConfig {
     @Value("${sneakershop.local-demo.enabled}")
     private boolean localDemo;
     @Value("${checkout.admin.google-email}")
-    private String orderAdminEmail;
+    private String storeAdminEmail;
 
     public SecurityConfig(JwtAuthFilter jwtAuthFilter) {
         this.jwtAuthFilter = jwtAuthFilter;
@@ -92,14 +92,14 @@ public class SecurityConfig {
                     session.sessionCreationPolicy(SessionCreationPolicy.STATELESS)
             )
             .exceptionHandling(errors -> errors.defaultAuthenticationEntryPointFor(
-                    new HttpStatusEntryPoint(HttpStatus.UNAUTHORIZED), new AntPathRequestMatcher(ORDER_ADMIN_PATH)))
+                    new HttpStatusEntryPoint(HttpStatus.UNAUTHORIZED), new AntPathRequestMatcher(STORE_ADMIN_PATH)))
             .authorizeHttpRequests(auth -> {
                 auth
                     .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
-                    .requestMatchers(ORDER_ADMIN_PATH).access((authentication, request) -> {
+                    .requestMatchers(STORE_ADMIN_PATH).access((authentication, request) -> {
                         var signedIn = authentication.get();
                         return new AuthorizationDecision(signedIn.isAuthenticated()
-                            && signedIn.getPrincipal() instanceof User user && orderAdminAllowed(user, orderAdminEmail));
+                            && signedIn.getPrincipal() instanceof User user && storeAdminAllowed(user, storeAdminEmail));
                     })
                     .requestMatchers("/api/v1/auth/**").permitAll()
                     .requestMatchers("/oauth2/**").permitAll()
@@ -127,7 +127,7 @@ public class SecurityConfig {
     return http.build();
   }
 
-  static boolean orderAdminAllowed(User user, String email) {
+  static boolean storeAdminAllowed(User user, String email) {
     return !email.isBlank() && email.strip().equalsIgnoreCase(user.getEmail())
         && user.getGoogleSubject() != null && !user.getGoogleSubject().isBlank() && user.getPassword() == null;
   }
@@ -152,10 +152,10 @@ public class SecurityConfig {
     checkoutCors.setAllowCredentials(false);
     source.registerCorsConfiguration("/api/v1/checkout/sessions", checkoutCors);
     source.registerCorsConfiguration("/api/v1/checkout/sessions/{sessionId}", checkoutCors);
-    CorsConfiguration ordersCors = new CorsConfiguration(checkoutCors);
-    ordersCors.setAllowedMethods(List.of("GET", "POST", "OPTIONS"));
-    ordersCors.setAllowedHeaders(List.of("Authorization", "Content-Type"));
-    source.registerCorsConfiguration(ORDER_ADMIN_PATH, ordersCors);
+    CorsConfiguration adminCors = new CorsConfiguration(checkoutCors);
+    adminCors.setAllowedMethods(List.of("GET", "POST", "OPTIONS"));
+    adminCors.setAllowedHeaders(List.of("Authorization", "Content-Type"));
+    source.registerCorsConfiguration(STORE_ADMIN_PATH, adminCors);
     source.registerCorsConfiguration("/**", configuration);
     return source;
   }
