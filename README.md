@@ -28,3 +28,7 @@ Spring queues one confirmation for a verified paid order if the Stripe Checkout 
 Set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` in the backend environment. Register the backend URL ending in `/login/oauth2/code/google` as an authorized redirect URI in Google Cloud. Spring uses Render's public service URL by default, and `GOOGLE_REDIRECT_URI` can override the full callback URL. Use the same storefront origin as Checkout for sign-in redirects.
 
 The first verified Google sign-in creates a SneakerShop account. If the email is already registered with a password, the shopper signs in with that password.
+
+## Order fulfillment
+
+Set `ORDER_ADMIN_GOOGLE_EMAIL` on the backend to the Google account authorized to open `/admin/orders` on the storefront. An empty value denies access. The panel loads a paid order’s delivery address from its Stripe Checkout Session on demand and records test shipments in PostgreSQL.

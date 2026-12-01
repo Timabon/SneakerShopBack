@@ -7,6 +7,7 @@ import static org.springframework.http.HttpStatus.FORBIDDEN;
 import static org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE;
 import static org.springframework.http.HttpStatus.UNAUTHORIZED;
 
+import com.example.sneakershop.checkout.AdminOrdersController.ShippingDetails;
 import com.example.sneakershop.checkout.CheckoutController.Item;
 import com.example.sneakershop.checkout.CheckoutController.LinePrice;
 import com.example.sneakershop.checkout.CheckoutController.SessionRequest;
@@ -153,6 +154,31 @@ class CheckoutService {
         return new StatusResponse(order.id(), order.status());
     }
 
+    ShippingDetails shippingForOrder(CheckoutOrder order) {
+        if (!"paid".equals(order.status()) || order.sessionId() == null) return null;
+        if (stripe == null) {
+            throw new ResponseStatusException(SERVICE_UNAVAILABLE, "Stripe sandbox is not configured");
+        }
+
+        Session session = retrieveStripeSession(order);
+        if (!order.sessionId().equals(session.getId()) || !Boolean.FALSE.equals(session.getLivemode())
+                || !"paid".equals(session.getPaymentStatus()) || !CURRENCY.equals(session.getCurrency())
+                || !Objects.equals(order.totalCents(), session.getAmountTotal())
+                || !order.stripeRequestKey().toString().equals(session.getClientReferenceId())) {
+            throw new ResponseStatusException(BAD_GATEWAY, "Stripe did not return the matching paid Checkout Session");
+        }
+
+        var collected = session.getCollectedInformation();
+        var shipping = collected == null ? null : collected.getShippingDetails();
+        if (shipping == null || shipping.getAddress() == null) return null;
+
+        var address = shipping.getAddress();
+        var customer = session.getCustomerDetails();
+        return new ShippingDetails(shipping.getName(), customer == null ? null : customer.getEmail(),
+                customer == null ? null : customer.getPhone(), address.getLine1(), address.getLine2(),
+                address.getPostalCode(), address.getCity(), address.getState(), address.getCountry());
+    }
+
     void handleWebhook(String payload, String signature) {
         if (!webhookSecret.startsWith("whsec_")) {
             throw new ResponseStatusException(SERVICE_UNAVAILABLE, "Stripe webhook is not configured");
@@ -285,12 +311,16 @@ class CheckoutService {
     }
 
     private Session retrieveElementsSession(CheckoutOrder order) {
+        Session session = retrieveStripeSession(order);
+        if (!isElementsSession(session) || !order.sessionId().equals(session.getId())) {
+            throw new ResponseStatusException(BAD_GATEWAY, "Stripe did not return the expected test Checkout Session");
+        }
+        return session;
+    }
+
+    private Session retrieveStripeSession(CheckoutOrder order) {
         try {
-            Session session = stripe.v1().checkout().sessions().retrieve(order.sessionId());
-            if (!isElementsSession(session) || !order.sessionId().equals(session.getId())) {
-                throw new ResponseStatusException(BAD_GATEWAY, "Stripe did not return the expected test Checkout Session");
-            }
-            return session;
+            return stripe.v1().checkout().sessions().retrieve(order.sessionId());
         } catch (StripeException ex) {
             log.warn("Stripe Checkout retrieval failed for order {} (Stripe request {}, code {})",
                     order.id(), ex.getRequestId(), ex.getCode());

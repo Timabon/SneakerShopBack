@@ -1,5 +1,7 @@
 package com.example.sneakershop.checkout;
 
+import com.example.sneakershop.checkout.AdminOrdersController.OrderSummary;
+import com.example.sneakershop.checkout.AdminOrdersController.OrderView;
 import com.example.sneakershop.checkout.CheckoutController.Item;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -35,6 +37,36 @@ class CheckoutOrderStore {
     Optional<CheckoutOrder> findBySession(String sessionId) {
         return jdbc.sql("SELECT * FROM checkout_orders WHERE stripe_session_id = :sessionId")
                 .param("sessionId", sessionId).query(this::mapOrder).optional();
+    }
+
+    List<OrderSummary> listOrders(OrderView view, Long beforeId, int limit) {
+        String filter = switch (view) {
+            case READY -> "AND status = 'paid' AND shipped_at IS NULL";
+            case SHIPPED -> "AND shipped_at IS NOT NULL";
+            case ALL -> "";
+        };
+        return jdbc.sql("""
+                SELECT order_id, status, total_cents, created_at, shipped_at, tracking_number FROM checkout_orders
+                WHERE (:beforeId IS NULL OR order_id < :beforeId)
+                %s
+                ORDER BY order_id DESC LIMIT :limit
+                """.formatted(filter))
+                .param("beforeId", beforeId, Types.BIGINT).param("limit", limit)
+                .query(this::mapSummary).list();
+    }
+
+    Optional<OrderSummary> markShipped(long orderId, String trackingNumber) {
+        return jdbc.sql("""
+                UPDATE checkout_orders SET tracking_number = :tracking, shipped_at = now()
+                WHERE order_id = :orderId AND status = 'paid' AND shipped_at IS NULL
+                RETURNING order_id, status, total_cents, created_at, shipped_at, tracking_number
+                """)
+                .param("tracking", trackingNumber).param("orderId", orderId).query(this::mapSummary).optional();
+    }
+
+    Optional<CheckoutOrder> findById(long orderId) {
+        return jdbc.sql("SELECT * FROM checkout_orders WHERE order_id = :orderId")
+                .param("orderId", orderId).query(this::mapOrder).optional();
     }
 
     Optional<CheckoutOrder> findByStripeRequestKey(UUID key) {
@@ -139,10 +171,22 @@ class CheckoutOrderStore {
                     json.readValue(row.getString("line_items"), new TypeReference<List<LineItem>>() {}),
                     row.getLong("total_cents"),
                     row.getString("status"),
-                    row.getObject("created_at", OffsetDateTime.class).toInstant());
+                    row.getObject("created_at", OffsetDateTime.class).toInstant(),
+                    shippedAt(row), row.getString("tracking_number"));
         } catch (JsonProcessingException ex) {
             throw new SQLException("Could not read checkout line items", ex);
         }
+    }
+
+    private OrderSummary mapSummary(ResultSet row, int rowNumber) throws SQLException {
+        return new OrderSummary(row.getLong("order_id"), row.getString("status"), row.getLong("total_cents"),
+                row.getObject("created_at", OffsetDateTime.class).toInstant(), shippedAt(row),
+                row.getString("tracking_number"));
+    }
+
+    private static Instant shippedAt(ResultSet row) throws SQLException {
+        var date = row.getObject("shipped_at", OffsetDateTime.class);
+        return date == null ? null : date.toInstant();
     }
 
     private String serialize(List<LineItem> items) {
@@ -160,5 +204,9 @@ class CheckoutOrderStore {
     record CheckoutOrder(
             long id, Long userId, UUID guestSalt, String guestTokenHash, UUID stripeRequestKey,
             String sessionId, String url, String frontendUrl, String uiMode, List<LineItem> items, long totalCents,
-            String status, Instant createdAt) {}
+            String status, Instant createdAt, Instant shippedAt, String trackingNumber) {
+        OrderSummary summary() {
+            return new OrderSummary(id, status, totalCents, createdAt, shippedAt, trackingNumber);
+        }
+    }
 }

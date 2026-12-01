@@ -10,6 +10,8 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpStatus;
+import org.springframework.security.authorization.AuthorizationDecision;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.config.annotation.authentication.builders.AuthenticationManagerBuilder;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
@@ -23,7 +25,9 @@ import org.springframework.security.config.oauth2.client.CommonOAuth2Provider;
 import org.springframework.security.oauth2.client.registration.ClientRegistrationRepository;
 import org.springframework.security.oauth2.client.registration.InMemoryClientRegistrationRepository;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.authentication.HttpStatusEntryPoint;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
+import org.springframework.security.web.util.matcher.AntPathRequestMatcher;
 import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
@@ -35,11 +39,15 @@ import java.util.List;
 @Configuration
 public class SecurityConfig {
 
+    static final String ORDER_ADMIN_PATH = "/api/v1/admin/orders/**";
+
     private final JwtAuthFilter jwtAuthFilter;
     @Value("${checkout.frontend-url}")
     private String checkoutFrontendUrl;
     @Value("${sneakershop.local-demo.enabled}")
     private boolean localDemo;
+    @Value("${checkout.admin.google-email}")
+    private String orderAdminEmail;
 
     public SecurityConfig(JwtAuthFilter jwtAuthFilter) {
         this.jwtAuthFilter = jwtAuthFilter;
@@ -83,9 +91,16 @@ public class SecurityConfig {
             .sessionManagement(session ->
                     session.sessionCreationPolicy(SessionCreationPolicy.STATELESS)
             )
+            .exceptionHandling(errors -> errors.defaultAuthenticationEntryPointFor(
+                    new HttpStatusEntryPoint(HttpStatus.UNAUTHORIZED), new AntPathRequestMatcher(ORDER_ADMIN_PATH)))
             .authorizeHttpRequests(auth -> {
                 auth
                     .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
+                    .requestMatchers(ORDER_ADMIN_PATH).access((authentication, request) -> {
+                        var signedIn = authentication.get();
+                        return new AuthorizationDecision(signedIn.isAuthenticated()
+                            && signedIn.getPrincipal() instanceof User user && orderAdminAllowed(user, orderAdminEmail));
+                    })
                     .requestMatchers("/api/v1/auth/**").permitAll()
                     .requestMatchers("/oauth2/**").permitAll()
                     .requestMatchers(HttpMethod.GET, "/api/v1/products/**", "/api/v1/catalogs/**").permitAll()
@@ -112,6 +127,11 @@ public class SecurityConfig {
     return http.build();
   }
 
+  static boolean orderAdminAllowed(User user, String email) {
+    return !email.isBlank() && email.strip().equalsIgnoreCase(user.getEmail())
+        && user.getGoogleSubject() != null && !user.getGoogleSubject().isBlank() && user.getPassword() == null;
+  }
+
   @Bean
   public CorsConfigurationSource corsConfigurationSource() {
     String checkoutOrigin = checkoutFrontendUrl.replaceFirst("/+$", "");
@@ -132,6 +152,10 @@ public class SecurityConfig {
     checkoutCors.setAllowCredentials(false);
     source.registerCorsConfiguration("/api/v1/checkout/sessions", checkoutCors);
     source.registerCorsConfiguration("/api/v1/checkout/sessions/{sessionId}", checkoutCors);
+    CorsConfiguration ordersCors = new CorsConfiguration(checkoutCors);
+    ordersCors.setAllowedMethods(List.of("GET", "POST", "OPTIONS"));
+    ordersCors.setAllowedHeaders(List.of("Authorization", "Content-Type"));
+    source.registerCorsConfiguration(ORDER_ADMIN_PATH, ordersCors);
     source.registerCorsConfiguration("/**", configuration);
     return source;
   }
