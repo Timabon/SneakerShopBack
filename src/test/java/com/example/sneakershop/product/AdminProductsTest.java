@@ -13,6 +13,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -27,7 +28,11 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.persistence.EntityManager;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.Locale;
 import java.util.UUID;
 import javax.imageio.ImageIO;
 import org.junit.jupiter.api.BeforeEach;
@@ -37,6 +42,7 @@ import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMock
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.mock.mockito.MockBean;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.web.servlet.MockMvc;
@@ -105,6 +111,75 @@ class AdminProductsTest {
                 .andExpect(jsonPath("$.imageUrls[0]").value(PHOTO_URL));
         assertThat(catalogs.findById(catalogId).orElseThrow().getProducts())
                 .extracting(Product::getProductId).contains(id);
+    }
+
+    @Test
+    void approvedImportCanPublishButCannotAccessOrdersOrApproveAndExpires() throws Exception {
+        String admin = authorization(OWNER);
+        String shopper = authorization("import-shopper@example.test");
+        long deadline = System.currentTimeMillis() + 120_000L;
+        String bearer = "product-import." + deadline + "." + "a".repeat(43);
+        String challenge = sha256(bearer);
+        String code = sha256("sneakershop-import-code:" + challenge).substring(0, 8).toUpperCase(Locale.ROOT);
+        String approval = json.writeValueAsString(java.util.Map.of(
+                "challenge", challenge, "deadline", deadline, "pairingCode", code));
+        String cli = "Bearer " + bearer;
+        String path = "/api/v1/admin/product-import/approve";
+        long catalogId = catalog();
+        UUID requestId = UUID.randomUUID();
+
+        mvc.perform(get(BASE + "/catalogs").header(HttpHeaders.AUTHORIZATION, cli))
+                .andExpect(status().isUnauthorized());
+        mvc.perform(post(path).contentType(MediaType.APPLICATION_JSON).content(approval))
+                .andExpect(status().isUnauthorized());
+        mvc.perform(post(path).header(HttpHeaders.AUTHORIZATION, shopper)
+                        .contentType(MediaType.APPLICATION_JSON).content(approval))
+                .andExpect(status().isForbidden());
+        mvc.perform(post(path).header(HttpHeaders.AUTHORIZATION, admin)
+                        .contentType(MediaType.APPLICATION_JSON).content(approval.replace(code,
+                                "00000000".equals(code) ? "FFFFFFFF" : "00000000")))
+                .andExpect(status().isUnprocessableEntity());
+        mvc.perform(post(path).header(HttpHeaders.AUTHORIZATION, admin)
+                        .contentType(MediaType.APPLICATION_JSON).content(approval.replace(Long.toString(deadline), "1")))
+                .andExpect(status().isGone());
+        mvc.perform(post(path).header(HttpHeaders.AUTHORIZATION, admin)
+                        .contentType(MediaType.APPLICATION_JSON).content(approval))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.approved").value(true));
+        mvc.perform(post(path).header(HttpHeaders.AUTHORIZATION, admin)
+                        .contentType(MediaType.APPLICATION_JSON).content(approval))
+                .andExpect(status().isOk());
+
+        mvc.perform(get(BASE + "/catalogs").header(HttpHeaders.AUTHORIZATION, cli))
+                .andExpect(status().isOk()).andExpect(jsonPath("$[*].catalogId", hasItem((int) catalogId)));
+        mvc.perform(get("/api/v1/admin/orders").header(HttpHeaders.AUTHORIZATION, cli))
+                .andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/v1/admin/access").header(HttpHeaders.AUTHORIZATION, cli))
+                .andExpect(status().isUnauthorized());
+        mvc.perform(post(path).header(HttpHeaders.AUTHORIZATION, cli)
+                        .contentType(MediaType.APPLICATION_JSON).content(approval))
+                .andExpect(status().isUnauthorized());
+
+        when(s3.uploadFile(anyString(), any(byte[].class), eq("image/png"))).thenReturn(PHOTO_URL);
+        var result = mvc.perform(product(cli, catalogId, requestId, "Imported sneaker").file(png()))
+                .andExpect(status().isCreated()).andReturn();
+        long productId = json.readTree(result.getResponse().getContentAsString()).path("productId").asLong();
+        mvc.perform(product(cli, catalogId, requestId, "Imported sneaker").file(png()))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.productId").value(productId));
+        verify(s3, times(1)).uploadFile(anyString(), any(byte[].class), eq("image/png"));
+        mvc.perform(get("/api/v1/products/" + productId)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.productName").value("Imported sneaker"));
+
+        jdbc.sql("UPDATE product_import_grants SET expires_at = now() WHERE challenge = :challenge")
+                .param("challenge", challenge).update();
+        mvc.perform(get(BASE + "/catalogs").header(HttpHeaders.AUTHORIZATION, cli))
+                .andExpect(status().isUnauthorized());
+        mvc.perform(product(cli, catalogId, requestId, "Imported sneaker").file(png()))
+                .andExpect(status().isUnauthorized());
+    }
+
+    private static String sha256(String value) throws Exception {
+        return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                .digest(value.getBytes(StandardCharsets.UTF_8)));
     }
 
     @Test

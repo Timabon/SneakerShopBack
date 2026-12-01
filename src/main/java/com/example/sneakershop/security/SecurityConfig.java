@@ -9,6 +9,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.authorization.AuthorizationDecision;
@@ -17,6 +18,7 @@ import org.springframework.security.config.annotation.authentication.builders.Au
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
+import org.springframework.security.core.Authentication;
 import org.springframework.security.core.userdetails.UserDetailsService;
 import org.springframework.security.core.userdetails.UsernameNotFoundException;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
@@ -83,7 +85,8 @@ public class SecurityConfig {
 
   @Bean
   public SecurityFilterChain securityFilterChain(HttpSecurity http,
-          ObjectProvider<ClientRegistrationRepository> oauthClients, GoogleSignIn google) throws Exception {
+          ObjectProvider<ClientRegistrationRepository> oauthClients, GoogleSignIn google,
+          ProductImportGrants importGrants) throws Exception {
 
     http
             .cors(cors -> cors.configurationSource(corsConfigurationSource()))
@@ -96,11 +99,13 @@ public class SecurityConfig {
             .authorizeHttpRequests(auth -> {
                 auth
                     .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
-                    .requestMatchers(STORE_ADMIN_PATH).access((authentication, request) -> {
-                        var signedIn = authentication.get();
-                        return new AuthorizationDecision(signedIn.isAuthenticated()
-                            && signedIn.getPrincipal() instanceof User user && storeAdminAllowed(user, storeAdminEmail));
-                    })
+                    .requestMatchers(
+                            new AntPathRequestMatcher("/api/v1/admin/products/catalogs", HttpMethod.GET.name()),
+                            new AntPathRequestMatcher("/api/v1/admin/products", HttpMethod.POST.name()))
+                    .access((authentication, request) -> new AuthorizationDecision(isStoreAdmin(authentication.get())
+                            || importGrants.allows(request.getRequest().getHeader(HttpHeaders.AUTHORIZATION))))
+                    .requestMatchers(STORE_ADMIN_PATH).access((authentication, request) ->
+                            new AuthorizationDecision(isStoreAdmin(authentication.get())))
                     .requestMatchers("/api/v1/auth/**").permitAll()
                     .requestMatchers("/oauth2/**").permitAll()
                     .requestMatchers(HttpMethod.GET, "/api/v1/products/**", "/api/v1/catalogs/**").permitAll()
@@ -125,6 +130,11 @@ public class SecurityConfig {
                 .failureHandler((request, response, error) -> google.failure(response, "google_sign_in_failed")));
     }
     return http.build();
+  }
+
+  private boolean isStoreAdmin(Authentication authentication) {
+    return authentication.isAuthenticated() && authentication.getPrincipal() instanceof User user
+        && storeAdminAllowed(user, storeAdminEmail);
   }
 
   static boolean storeAdminAllowed(User user, String email) {
